@@ -105,8 +105,11 @@ and name the step (V2 button tooltips).
 - Mapping steps: `TransactionHistory` (10 steps, 500 MB; `Transaction.seq`) via
   `undoable`. Recording or undoing one clears the per-tool list.
 - Point edits: `transactions.PointHistory` (200 steps) via the `point_action`
-  decorator on probe/cell/contour click and erase handlers. It keeps only
-  `_point_state` (the point lists, never objects or masks): a whole-document
+  decorator on probe/cell/contour click and erase handlers. Registration edits
+  use `landmarks=True` and capture `_landmark_state` instead. A drag records once
+  between the two `TriangulationPoints` signals. Restore the fitted frames and
+  shared simplices, refresh both sets of labels, and invalidate cached previews.
+  The remaining point edits keep only `_point_state` (no objects or masks). A whole-document
   snapshot per click (2.9.2) cost ~0.4 s with a 40 MB object and pushed Build
   out of the 10 mapping steps. Point steps older than a mapping step that left
   its history are dropped (`TransactionHistory.horizon`, `barrier`;
@@ -117,7 +120,7 @@ and name the step (V2 button tooltips).
   when it removed entries.
 A new edit of any kind clears every redo branch. Section/document transitions
 clear all histories (`_forget_point_history` with each reset). This is not a
-universal undo for view, registration, file or display settings.
+universal undo for view, plane selection, file or display settings.
 
 - `driftlessmap/undo_engine.py`: `UndoEngineMixin` (mixed into `DriftlessMap`)
   holds the Undo/Redo engine described under Undo above: `point_action`,
@@ -241,6 +244,11 @@ universal undo for view, registration, file or display settings.
   old gray defaults open red).
 
 ## Registration and mapping
+
+- `v2/live_ccf.py` projects adjacent label interfaces with the current
+  atlas-to-section map. `v2/mesh_overlay.py` and `mesh_advice.py` use the
+  existing connectivity to diagnose a drag and check each proposed move.
+  The graphics items ignore input. Suggestions never move a point.
 
 - `driftlessmap/registration_input.py`: GUI-free registration-input recipe
   (Legacy = unchanged raw image, 1.6 behaviour; or explicit channels, each
@@ -704,6 +712,12 @@ universal undo for view, registration, file or display settings.
 - `tests/`: unittest-compatible test suite; CI also invokes it through pytest.
 
 ## Persistence contract
+
+- V2's blank copy goes through the verified portable path with `as_copy=True`.
+  `blank_project.blank_portable_copy` rebuilds per-section summaries, moves
+  the first section and its attachment to the active slot, and clears
+  annotations without mutating the engine's borrowed arrays or dictionaries.
+  The processed atlas is resolved from a sibling directory by content.
 
 - New files are never executable pickle payloads. They are atomic ZIP archives
   containing `manifest.json`, `.npy` arrays, and optional streamed attachments.

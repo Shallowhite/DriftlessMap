@@ -1,3 +1,9 @@
+## Unreleased
+
+- Undo and redo registration landmarks, including a whole drag in one step.
+- Inspect live atlas borders, highlighted triangles and suggested moves in V2.
+- Toggle DAPI, 570 and 690 by name. Save a blank portable copy for a new reviewer.
+
 ## 2.11.0 — 12 December 2026
 
 ### Project and cohort saves

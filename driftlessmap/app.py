@@ -111,7 +111,7 @@ from .implant_engine import ImplantEngineMixin
 from .probe_plan_engine import ProbePlanEngineMixin
 from .probe_plans import CraniotomyBook, PlanBook, validated_surgery_settings
 from .section_engine import SectionsMixin
-from .undo_engine import UndoEngineMixin, point_action
+from .undo_engine import UndoEngineMixin, history_shortcut, point_action
 from .mapping_records import (
     BUILD_CHANGED,
     IMPLANT_KINDS,
@@ -552,6 +552,11 @@ class DriftlessMap(ProjectSessionMixin, ImplantEngineMixin, ProbePlanEngineMixin
         self.atlas_view.simg.image_dict["tri_pnts"].mouseClicked.connect(
             self.atlas_window_tri_pnts_clicked
         )
+        for stack in (self.image_view.img_stacks, self.atlas_view.cimg,
+                      self.atlas_view.himg, self.atlas_view.simg):
+            points = stack.image_dict["tri_pnts"]
+            points.dragStarted.connect(self._begin_landmark_drag)
+            points.dragFinished.connect(self._end_landmark_drag)
         # probe clicked
         for item in self._atlas_view_items("atlas-probe", include_slice=False):
             item.sigClicked.connect(self.atlas_probe_pnts_clicked)
@@ -822,9 +827,9 @@ class DriftlessMap(ProjectSessionMixin, ImplantEngineMixin, ProbePlanEngineMixin
         tab5_shortcut = QShortcut(QKeySequence("Ctrl+5"), self)
         tab5_shortcut.activated.connect(lambda: self.sidebar_tab_state(4))
 
-        undo_shortcut = QShortcut(QKeySequence("Ctrl+Z"), self)
+        undo_shortcut = history_shortcut("Ctrl+Z", self)
         undo_shortcut.activated.connect(self.undo_called)
-        redo_shortcut = QShortcut(QKeySequence("Ctrl+Shift+Z"), self)
+        redo_shortcut = history_shortcut("Ctrl+Shift+Z", self)
         redo_shortcut.activated.connect(self.redo_called)
 
         # The empty document, which File > New project returns to.
@@ -1334,6 +1339,7 @@ class DriftlessMap(ProjectSessionMixin, ImplantEngineMixin, ProbePlanEngineMixin
             self.update_atlas_tri_lines()
 
     def reset_tri_points_atlas(self):
+        self._forget_landmark_history()
         self._invalidate_triangulation(clear_topology=True)
         self.clear_tri_inside()
         self.reset_tri_onside_atlas()
@@ -1341,6 +1347,7 @@ class DriftlessMap(ProjectSessionMixin, ImplantEngineMixin, ProbePlanEngineMixin
         self.small_histo_rect = None
 
     def reset_corners_hist(self):
+        self._forget_landmark_history()
         self._invalidate_triangulation(clear_topology=True)
         self.histo_tri_inside_data = []  # renew tri_inside data to empty
         for da_item in self.working_img_text:
@@ -2182,6 +2189,7 @@ class DriftlessMap(ProjectSessionMixin, ImplantEngineMixin, ProbePlanEngineMixin
             return
         self.apply_landmark_proposal(proposal)
 
+    @point_action("Suggest landmarks", landmarks=True)
     def apply_landmark_proposal(self, proposal):
         """Replace interior landmarks with a proposal and show them."""
         # Remembered so the V2 landmark list can tell suggested pairs, by kind,
@@ -2347,6 +2355,7 @@ class DriftlessMap(ProjectSessionMixin, ImplantEngineMixin, ProbePlanEngineMixin
             display_buttons[tri_data["atlas_display"]].setChecked(True)
 
             self._remove_text_items(self.working_atlas_text)
+            self._forget_landmark_history()
             self.atlas_display = tri_data["atlas_display"]
             self.atlas_corner_points = [list(p) for p in tri_data["atlas_corner_points"]]
             self.atlas_side_lines = tri_data["atlas_side_lines"]
@@ -3462,6 +3471,7 @@ class DriftlessMap(ProjectSessionMixin, ImplantEngineMixin, ProbePlanEngineMixin
                     for i in range(len(self.working_img_text)):
                         self.working_img_text[i].setVisible(False)
 
+    @point_action("Change frame points", landmarks=True)
     def number_of_side_points_changed(self):
         input_txt = self.tool_box.bound_pnts_num.text().strip()
         if read_int_field(self.tool_box.bound_pnts_num) is None:
@@ -3748,6 +3758,32 @@ class DriftlessMap(ProjectSessionMixin, ImplantEngineMixin, ProbePlanEngineMixin
             pos=np.asarray(self.histo_tri_data))
         return True
 
+    def _restore_landmarks(self, fields):
+        """Restore both views without refitting a frame or changing the paired topology."""
+        self._invalidate_triangulation(clear_topology=True)
+        for name, value in fields.items():
+            setattr(self, name, value)
+        self.tool_box.bound_pnts_num.setText(str(self.np_onside))
+        for side, view, data in (("atlas", self.atlas_view.working_atlas, self.atlas_tri_data),
+                                 ("image", self.image_view.img_stacks, self.histo_tri_data)):
+            if view is not None and "tri_pnts" in view.image_dict:
+                view.image_dict["tri_pnts"].setData(pos=np.asarray(data).reshape(-1, 2))
+                self._refresh_triangulation_text(side)
+        reg = self._build_triangulation_registration(strict=False, show_error=False)
+        if self.tool_box.triang_vis_btn.isChecked():
+            if self.atlas_tri_data:
+                self.update_atlas_tri_lines()
+            if self.histo_tri_data:
+                self.update_histo_tri_lines()
+        # Showing a frame can build a mesh. A previously unbuilt topology
+        # must keep its original fingerprint, even with zero pairs.
+        if fields["tri_simplices"] is None:
+            self.landmarks.invalidate(clear_topology=True)
+        if self.a2h_transferred or self.h2a_transferred:
+            direction = "atlas_to_histology" if self.a2h_transferred else "histology_to_atlas"
+            self._schedule_triangulation_preview(direction, reg)
+
+    @point_action("Delete landmark pair", landmarks=True)
     def _delete_paired_triangulation_landmark(self, interior_index):
         deleted = False
         if interior_index < len(self.atlas_tri_inside_data):
@@ -3863,6 +3899,7 @@ class DriftlessMap(ProjectSessionMixin, ImplantEngineMixin, ProbePlanEngineMixin
             if self.histo_tri_data:
                 self.remove_histo_tri_lines()
 
+    @point_action("Fit landmark frame", landmarks=True)
     def matching_tri_bnd(self):
         if self.image_view.image_file is None:
             self.print_message(
@@ -5368,6 +5405,7 @@ class DriftlessMap(ProjectSessionMixin, ImplantEngineMixin, ProbePlanEngineMixin
         current_data = {"data": self.working_img_data["lasso_path"]}
         self.save_current_action("lasso_btn", "lasso_path", current_data, None)
 
+    @point_action("Add section landmark", landmarks=True)
     def _image_click_triang(self, pos, x, y):
         if self.a2h_transferred or self.h2a_transferred:
             return
@@ -6169,6 +6207,7 @@ class DriftlessMap(ProjectSessionMixin, ImplantEngineMixin, ProbePlanEngineMixin
                 np.asarray(self.working_atlas_data["ruler_path"])
             )
 
+    @point_action("Add atlas landmark", landmarks=True)
     def _atlas_click_triang(self, pos, x, y):
         if self.a2h_transferred or self.h2a_transferred:
             return
@@ -9197,13 +9236,16 @@ class DriftlessMap(ProjectSessionMixin, ImplantEngineMixin, ProbePlanEngineMixin
     # -------------------------------------------------------------
     #                    save project
     # -------------------------------------------------------------
-    def save_project_called(self, portable=False, path=None, as_copy=False):
+    def save_project_called(self, portable=False, path=None, as_copy=False, *, blank=False):
         """Save the project; returns True when written.
 
         With ``path`` no file dialog is shown. ``as_copy`` writes an extra
         copy (Export all results): the project keeps its own file and
-        input references.
+        input references. A blank annotation template always uses a distinct
+        portable file and keeps the current document and undo history intact.
         """
+        if blank:
+            portable = as_copy = True
         self.flush_plan_edits()   # what is shown is what is saved
         path = path if isinstance(path, str) else None
         if getattr(self, "_project_recovery", None) is not None:
@@ -9234,6 +9276,10 @@ class DriftlessMap(ProjectSessionMixin, ImplantEngineMixin, ProbePlanEngineMixin
                 " - portable.dmap" if portable else " - working.dmap")
             title = "Keep the {} and save a new {} copy".format(
                 protected, "portable" if portable else "linked")
+        if blank:
+            title = "Save blank portable copy with section images and atlas planes"
+            suggested = (os.path.splitext(original)[0] + " - blank.dmap"
+                         if original else os.path.join(self.save_path or "", "blank.dmap"))
         if path is not None:
             file_name = (path, "")
         else:
@@ -9336,6 +9382,13 @@ class DriftlessMap(ProjectSessionMixin, ImplantEngineMixin, ProbePlanEngineMixin
                     and histology_provenance and histology_provenance.get("reference")):
                 project_data["img_path"] = histology_provenance["reference"]["absolute_path"]
 
+            if blank:
+                from .blank_project import blank_portable_copy
+                try:
+                    project_data = blank_portable_copy(project_data)
+                except ValueError as exc:
+                    self.print_message(str(exc), self.error_message_color)
+                    return False
             success, error = run_in_background(
                 self,
                 "Saving project...",

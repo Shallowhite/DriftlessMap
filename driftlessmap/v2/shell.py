@@ -12,6 +12,7 @@ import os
 from datetime import datetime
 
 from ..busy_cursor import busy_cursor
+from ..undo_engine import history_shortcut
 from PyQt6.QtCore import QEvent, QSettings, Qt, QTimer, QUrl
 from PyQt6.QtGui import QAction, QDesktopServices, QKeySequence, QShortcut, QTextCursor
 from PyQt6.QtWidgets import (
@@ -47,6 +48,8 @@ from ..version import __version__
 from . import adopted, state
 from .annotate_panel import AnnotatePanel
 from .channel_strip import ChannelStrip
+from .live_ccf import LiveCCF
+from .mesh_overlay import MeshGuide
 from .commands import Command, CommandPalette, CommandRegistry
 from .match_panel import MatchPanel
 from .project_panel import ProjectPanel
@@ -267,7 +270,19 @@ class V2Window(QMainWindow):
         history_button.setToolTip("Show retained undo and redo steps")
         history_button.clicked.connect(self.show_mapping_history)
         history_bar.addWidget(history_button)
-        history_bar.addStretch(1)
+        self.ccf_lines = LiveCCF(self, history_bar)
+        self.quick_channels = {}
+        for i, name in enumerate(("DAPI", "570", "690"), 1):
+            toggle = QToolButton()
+            toggle.setObjectName("Segment")
+            toggle.setText(name)
+            toggle.setCheckable(True)
+            shortcut = QKeySequence(f"Ctrl+Shift+{i}").toString(QKeySequence.SequenceFormat.NativeText)
+            toggle.setToolTip(f"Show / hide {name} ({shortcut})")
+            toggle.clicked.connect(lambda checked, key=name: self._toggle_channel(key, checked))
+            history_bar.addWidget(toggle)
+            self.quick_channels[name] = toggle
+        history_bar.addWidget(self.ccf_lines.status, 1)
         outer.insertLayout(0, history_bar)
         self.focus_button = QToolButton()
         self.focus_button.setObjectName("Segment")
@@ -310,6 +325,8 @@ class V2Window(QMainWindow):
         toolbar.show()
         options_layout.addWidget(toolbar, 1)
         canvas_layout.addWidget(self.tool_options)
+        self.mesh_guide = MeshGuide(self)
+        canvas_layout.addWidget(self.mesh_guide.bar)
 
         # Per-channel brightness at the top of the histology view.
         self.channel_strip = ChannelStrip(self)
@@ -646,7 +663,7 @@ class V2Window(QMainWindow):
         lines += ["  {}. {}".format(n, label) for n, label in enumerate(redo, start=1)] or \
             ["  nothing"]
         points, _redo_points = self.engine.point_history.labels()
-        lines += ["", "Before these, Undo first takes back the {} probe, cell and contour "
+        lines += ["", "Before these, Undo first takes back the {} landmark, probe, cell and contour "
                   "point edit{} made since the last of them.".format(
                       len(points), "" if len(points) == 1 else "s")]
         lines += ["", "These steps are Map, Update or Remove mapping, Make parts, Build, "
@@ -882,6 +899,10 @@ class V2Window(QMainWindow):
         add(Command("project.save_portable", "Save portable copy…",
                     lambda: self.save_project(portable=True), "Project",
                     ("portable project",)))
+        add(Command("project.blank_portable", "Save blank portable copy…",
+                    lambda: engine.save_project_called(blank=True), "Project",
+                    ("annotation template", "without landmarks", "section series"),
+                    available=self.needs_both))
         add(Command("edit.history", "Mapping history…", self.show_mapping_history, "Edit",
                     ("undo history", "what will be undone", "steps")))
         add(Command("session.messages", "Messages of this session", self.show_activity,
@@ -976,6 +997,12 @@ class V2Window(QMainWindow):
                     ("ruler", "distance"), "M"))
         add(Command("tool.none", "Select (no tool)", self.clear_tools, "Tools",
                     ("pointer", "cancel tool"), "V"))
+        add(Command("register.ccf_lines", "Toggle live CCF borders", self.ccf_lines.button.toggle,
+                    "Register", ("contours", "region boundaries"), "Ctrl+Shift+L"))
+        for i, (name, toggle) in enumerate(self.quick_channels.items(), 1):
+            add(Command("section.toggle_" + name.lower(), "Toggle " + name, toggle.click,
+                        "Section", ("channel",), f"Ctrl+Shift+{i}",
+                        available=lambda b=toggle: None if b.isEnabled() else "Channel unavailable"))
         add(Command("edit.undo", "Undo", engine.actionUndo.trigger, "Edit", (), "Ctrl+Z"))
         add(Command("edit.redo", "Redo", engine.actionRedo.trigger, "Edit", (), "Ctrl+Shift+Z"))
         add(Command("edit.undo_step", "Undo mapping step", engine.undo_mapping_step, "Edit",
@@ -1050,6 +1077,7 @@ class V2Window(QMainWindow):
         item(file_menu, "project.save")
         item(file_menu, "project.save_as")
         item(file_menu, "project.save_portable")
+        item(file_menu, "project.blank_portable")
         file_menu.addSeparator()
         export = file_menu.addMenu("Export")
         for text, action in (("Selected object…", self.engine.actionSave_Current),
@@ -1127,7 +1155,10 @@ class V2Window(QMainWindow):
         for command in self.registry.all():
             if not command.shortcut:
                 continue
-            shortcut = QShortcut(QKeySequence(command.shortcut), self)
+            if command.id in ("edit.undo", "edit.redo"):
+                shortcut = history_shortcut(command.shortcut, self)
+            else:
+                shortcut = QShortcut(QKeySequence(command.shortcut), self)
             shortcut.setContext(Qt.ShortcutContext.WindowShortcut)
             single_key = len(command.shortcut) == 1 or command.shortcut == "Delete"
             shortcut.activated.connect(
@@ -1141,8 +1172,9 @@ class V2Window(QMainWindow):
 
     def _shortcut(self, command_id, single_key):
         # Single keys never fire while text or numbers are being edited.
-        if single_key and isinstance(QApplication.focusWidget(),
-                                     (QLineEdit, QAbstractSpinBox, QTextEdit, QPlainTextEdit)):
+        if ((single_key or command_id in ("edit.undo", "edit.redo"))
+                and isinstance(QApplication.focusWidget(),
+                               (QLineEdit, QAbstractSpinBox, QTextEdit, QPlainTextEdit))):
             return
         if command_id == "register.delete_pair" and self.stack.currentWidget() is not \
                 self.panels["register"]:
@@ -1293,6 +1325,8 @@ class V2Window(QMainWindow):
             event.ignore()
             return
         self._timer.stop()
+        self.mesh_guide.timer.stop()
+        self.ccf_lines.timer.stop()
         QApplication.instance().removeEventFilter(self)
         event.accept()
 
@@ -1554,6 +1588,32 @@ class V2Window(QMainWindow):
         self.engine.vis_atlas_boundary()
 
     # ------------------------------------------------------------- refresh
+    def _named_channels(self):
+        """Never infer dye identity from channel order or change registration inputs."""
+        if self.engine.image_view.current_img is None:
+            return {}
+        names, rgb = self.engine._histology_channels()
+        keys = [str(name).strip().upper() for name in names]
+        return {} if rgb else {key: i for i, key in enumerate(keys) if keys.count(key) == 1}
+
+    def _refresh_quick_channels(self):
+        indices = self._named_channels()
+        flags = self.engine.image_view.channel_visible
+        for name, toggle in self.quick_channels.items():
+            i = indices.get(name)
+            active = i is not None and i < len(flags)
+            toggle.setEnabled(active)
+            toggle.setVisible(active)
+            toggle.setChecked(active and bool(flags[i]))
+
+    def _toggle_channel(self, name, checked):
+        i = self._named_channels().get(name)
+        if i is not None:
+            self.panels["section"].refresh()
+            self.panels["section"]._show(i, checked)
+            self.channel_strip.refresh()
+        self._refresh_quick_channels()
+
     def refresh(self):
         engine = self.engine
         if getattr(engine, "_project_loading", False):
@@ -1573,6 +1633,9 @@ class V2Window(QMainWindow):
         self._name_undo_steps()
         self.section_bar.refresh()
         self.channel_strip.refresh()
+        self._refresh_quick_channels()
+        self.mesh_guide.refresh()
+        self.ccf_lines.refresh()
         tool = engine.current_checked_tool
         self.tool_options.setVisible(tool is not None)
         self.tool_label.setText("{} options".format({

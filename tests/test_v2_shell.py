@@ -34,7 +34,7 @@ def isolated_gui_test(test):
         environment["DRIFTLESSMAP_V2_TEST_CHILD"] = "1"
         result = subprocess.run(
             [sys.executable, "-m", "unittest",
-             "tests.test_v2_shell.{}".format(test.__qualname__)],
+             "tests.{}.{}".format(test.__module__.split(".")[-1], test.__qualname__)],
             check=False, capture_output=True, text=True, env=environment,
         )
         self.assertEqual(result.returncode, 0, "{}\n{}".format(result.stdout, result.stderr))

@@ -50,6 +50,9 @@ Boundaries that hold across the code:
 - Run hashing, large writes and warps through `background.run_in_background`, and never touch
   widgets from that work.
 - Display settings never enter the registration input. Cohorts never change a project.
+- Live contours and mesh guidance use the active volume label plane and landmark model.
+  Record a complete landmark drag as one point-history step. Blank portable copies
+  replace annotations in the output payload only.
 - Planned shank offsets are probe-frame x (across) and y (face normal); never swap them for a
   face. Tilted matches must stay identical to `AtlasView.rotate_*_current_slice`.
 - `probe_hardware.py` was measured from Pinpoint's GPL models; never copy those models.

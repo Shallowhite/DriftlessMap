@@ -2,6 +2,23 @@
 
 Interactive histology registration and brain-atlas mapping.
 
+### Registration review branch
+
+This fork adds live CCF outlines, landmark undo/redo, mesh guidance and blank
+portable templates. To use this checkout, run the following in its root folder
+in an activated Python 3.12 environment on Windows or macOS.
+
+```sh
+python -m pip install -e .
+python -m driftlessmap
+```
+
+Open a project and choose **Register → Compare**. A complete drag is one
+undo step. Use **Ctrl+Z** to undo and **Ctrl+Shift+Z** to redo. On macOS,
+Command also works. The source checkout contains no section data or atlas.
+See [the review workflow](MANUAL.md#live-borders-and-mesh-guidance) and
+[中文使用说明](Tutorial/Registration_Related/registration_review_zh.md).
+
 DriftlessMap is an open-source desktop application for registering histological
 images to reference brain atlases, reconstructing probes and other anatomical
 objects, and visualizing data in 2D and 3D. The name refers to Wisconsin's

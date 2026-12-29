@@ -80,6 +80,8 @@ class MovablePoints(pg.GraphItem):
 
 
 class TriangulationPoints(pg.GraphItem):
+    dragStarted = pyqtSignal()
+    dragFinished = pyqtSignal()
     mouseHovered = pyqtSignal(object)
     mouseDragged = pyqtSignal(object)
     mouseClicked = pyqtSignal(object)
@@ -121,8 +123,14 @@ class TriangulationPoints(pg.GraphItem):
             ind = pts[0].data()[0]
 
             self.dragOffset = self.data['pos'][ind] - pos
+            self.dragStarted.emit()
         elif ev.isFinish():
+            if self.dragPoint is None:
+                ev.ignore()
+                return
             self.dragPoint = None
+            self.dragFinished.emit()
+            ev.accept()
             return
         else:
             if self.dragPoint is None:

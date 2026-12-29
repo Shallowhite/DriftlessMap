@@ -3,8 +3,8 @@
 Mixed into ``DriftlessMap`` (extracted from ``app.py`` without changing
 behaviour). Every recorded step takes a number from ``_next_edit_seq``:
 
-* point edits (``point_action``, ``PointHistory``): probe, cell and contour
-  point lists only, so a click is cheap and never evicts mapping steps;
+* point edits (``point_action``, ``PointHistory``): annotation lists or a
+  registration mesh, so a click is cheap and never evicts mapping steps;
 * per-tool edits (``save_current_action``, ``action_list``/``action_id``):
   raster and pencil edits on a layer, at most six;
 * mapping steps (``undoable``, ``TransactionHistory``): Map, Update mapping,
@@ -16,6 +16,7 @@ Undo takes back the newest of the three histories' next steps
 """
 
 import copy
+import sys
 from contextlib import contextmanager
 from functools import wraps
 
@@ -26,11 +27,22 @@ from .state_digest import state_digest
 from .transactions import unpack
 
 
-def point_action(label, layers=None):
+def history_shortcut(shortcut, parent):
+    """Qt spells Command as Ctrl on macOS. Accept physical Control there too."""
+    from PyQt6.QtGui import QKeySequence, QShortcut
+    keys = [QKeySequence(shortcut)]
+    if sys.platform == "darwin":
+        keys.append(QKeySequence(shortcut.replace("Ctrl+", "Meta+")))
+    binding = QShortcut(parent)
+    binding.setKeys(keys)
+    return binding
+
+
+def point_action(label, layers=None, *, landmarks=False):
     """Record a point edit in the point history (2.9.3), including the first point.
 
-    Only the point lists are kept (``DriftlessMap._point_state``), so a click
-    stays cheap and never pushes mapping steps out of their history. With
+    Capture the annotation lists or the registration mesh for this edit,
+    without pushing mapping steps out of their own history. With
     ``layers``, only edits on one of those selected layers are recorded here;
     others keep the per-tool history.
     """
@@ -43,7 +55,7 @@ def point_action(label, layers=None):
                 selected = self.layer_ctrl.current_layer_index
                 if len(selected) != 1 or self.layer_ctrl.layer_link[selected[0]] not in layers:
                     return method(self, *args, **kwargs)
-            return self._record_point_edit(label, method, args, kwargs)
+            return self._record_point_edit(label, method, args, kwargs, landmarks)
         return recorded
     return decorate
 
@@ -78,6 +90,8 @@ class UndoEngineMixin:
 
     def redo_called(self):
         """Redo the step undone last: a point edit, a tool edit or a mapping step."""
+        if self._landmark_drag is not None:
+            return False
         self.flush_plan_edits()
         kind, _label = self.next_redo()
         if kind == "point":
@@ -96,6 +110,8 @@ class UndoEngineMixin:
         Every step is numbered when recorded (``_next_edit_seq``), so Undo
         takes back the newest of the three histories' next steps.
         """
+        if self._landmark_drag is not None:
+            return False
         self.flush_plan_edits()
         kind, _label = self.next_undo()
         if kind == "point":
@@ -127,8 +143,13 @@ class UndoEngineMixin:
             self.point_history.drop_before(self.undo_history.horizon)
 
     def _forget_point_history(self):
+        self._landmark_drag = None
         self.point_history.clear()
         self._history_epoch += 1
+
+    def _forget_landmark_history(self):
+        self._landmark_drag = None
+        self.point_history.forget_landmarks()
 
     def _point_state(self, copy_state=True):
         """The point lists a point step can change (never objects or masks)."""
@@ -136,8 +157,28 @@ class UndoEngineMixin:
                  "atlas": {key: self.working_atlas_data[key] for key in self.ATLAS_POINT_KEYS}}
         return copy.deepcopy(state) if copy_state else state
 
-    def _record_point_edit(self, label, method, args, kwargs):
-        before = self._point_state()
+    def _landmark_state(self):
+        """Only native coordinates, fitted frames and connectivity. No images or Qt items."""
+        names = ("np_onside", "suggested_landmarks", "small_atlas_rect", "small_histo_rect",
+                 "atlas_rect", "atlas_corner_points", "atlas_side_lines", "atlas_tri_data",
+                 "atlas_tri_inside_data", "atlas_tri_onside_data", "histo_rect",
+                 "histo_corner_points", "histo_side_lines", "histo_tri_data",
+                 "histo_tri_inside_data", "histo_tri_onside_data",
+                 "tri_simplices", "triangulation_topology_point_count")
+        return {"landmarks": {key: getattr(self, key) for key in names}}
+
+    def _begin_landmark_drag(self):
+        # Capture once, before the first motion mutates the model. A drag may
+        # run through many invalid meshes on its way to a valid position.
+        self._landmark_drag = copy.deepcopy(self._landmark_state())
+
+    def _end_landmark_drag(self):
+        before, self._landmark_drag = self._landmark_drag, None
+        if before is not None:
+            self._commit_point_edit("Move landmark", before, self._landmark_state())
+
+    def _record_point_edit(self, label, method, args, kwargs, landmarks=False):
+        before = copy.deepcopy(self._landmark_state()) if landmarks else self._point_state()
         epoch = self._history_epoch
         self._recording_points = True
         try:
@@ -145,15 +186,19 @@ class UndoEngineMixin:
         finally:
             self._recording_points = False
         # A mapping step inside the edit dropped the older history; keep it so.
-        if epoch == self._history_epoch and \
-                state_digest(self._point_state(copy_state=False)) != state_digest(before):
+        if epoch == self._history_epoch:
+            current = self._landmark_state() if landmarks else self._point_state(copy_state=False)
+            self._commit_point_edit(label, before, current)
+        return result
+
+    def _commit_point_edit(self, label, before, current):
+        if state_digest(current) != state_digest(before):
             if self.action_id != 0:   # undone tool edits cannot come back now
                 del self.action_list[len(self.action_list) + self.action_id:]
                 self.action_id = 0
             self.undo_history.clear_redo()
             self.point_history.record(self._next_edit_seq(), label, before)
             self.sync_mapping_undo_actions()
-        return result
 
     def _set_point_state(self, state):
         self.working_img_data.update(state["img"])
@@ -168,7 +213,10 @@ class UndoEngineMixin:
     def _step_points(self, step, verb):
         upcoming = (self.point_history.undo_step() if verb == "Undid"
                     else self.point_history.redo_step())
-        self._set_point_state(step(self._point_state(copy_state=False)))
+        if "landmarks" in upcoming.state:
+            self._restore_landmarks(step(self._landmark_state())["landmarks"])
+        else:
+            self._set_point_state(step(self._point_state(copy_state=False)))
         self.sync_mapping_undo_actions()
         self.print_message("{} {}.".format(verb, upcoming.label.lower()), self.normal_color)
         return True

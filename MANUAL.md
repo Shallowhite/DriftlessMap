@@ -1416,7 +1416,10 @@ Undo and redo share the 500 MB budget. If an inverse state cannot fit, the reque
 step can still be restored, but further history is cleared. Steps that change
 nothing are not recorded. Loading a section or
 opening a project starts a new history, and the history is not saved. The
-probe/cell point edits now share this history, including the first point. Older
+probe, cell, contour and registration landmark edits share this history,
+including the first point. Each click on either side is a separate step.
+One completed drag takes one step, even if the mesh folded during the drag.
+Deleting a pair restores both points together on Undo. Older
 raster/drawing tools keep their separate shorter history; a transaction step
 clears that older history because its snapshots describe the state replaced.
 In the 2.0 interface the probe and implant controls say this in their tooltips
@@ -1427,6 +1430,24 @@ and Option in place of Ctrl and Alt.
 Points outside the registration mesh cannot be assigned a valid atlas
 coordinate. DriftlessMap preserves or rejects them according to the data type and
 reports the count; do not silently treat them as registered.
+
+#### Live borders and mesh guidance
+
+Use Compare to place matching
+points in Atlas and Section. **CCF lines** projects the current tilted volume's
+region borders onto the section. Adjust line colour, weight and opacity in the
+top bar. Borders pause for mismatched or invalid points and while a warp
+preview is active. They do not change the image or the saved registration.
+
+The guidance bar highlights incomplete pairs, compressed triangles during
+dragging, and folded or degenerate triangles. Use the locate button to zoom
+to the relevant points, then press it again to restore the view. A green arrow
+appears only if a trial move reduces the number of invalid triangles without
+introducing a new one. Check anatomy before moving a point. A valid triangle
+mesh alone cannot establish anatomical accuracy.
+
+On non-RGB images the top bar offers quick toggles for uniquely named DAPI,
+570 and 690 channels in any order. These affect visibility only.
 
 ### 8.8 Save registration landmarks
 
@@ -1481,8 +1502,10 @@ recorded actions, so project saves are the durable recovery mechanism.
 
 Shortcuts:
 
-- `Ctrl+Z`: Undo.
-- `Ctrl+Shift+Z`: Redo.
+- `Ctrl+Z` undoes the latest edit. `Ctrl+Shift+Z` redoes it.
+  Both physical Control and Command work on macOS.
+- `Ctrl+Shift+L` toggles live atlas borders in V2.
+- `Ctrl+Shift+1`, `Ctrl+Shift+2` and `Ctrl+Shift+3` toggle DAPI, 570 and 690 in V2.
 
 **Edit > Clear** clears working layers while preserving the loaded base image
 or atlas slice where appropriate. Save the project before using it.
@@ -2618,6 +2641,18 @@ working project embeds section images and links available sources.
 available originals and leaves the current
 file and save destination unchanged. Check the save messages for missing
 or changed sources.
+
+**File > Save blank portable copy…** in V2 starts an independent review of
+a volume atlas project. The copy opens at the first section. It keeps the
+section order, images, available source attachments, channels, atlas pages
+and tilt angles. It removes all landmark pairs, previous in-plane fits, marks,
+reviews, mappings, derived objects and plans. Each side retains four frame
+corners. The original project and its undo history stay open.
+
+Keep the matching processed atlas folder beside the copy under its original
+folder name, or locate that atlas when prompted. Share the files through a
+trusted channel. Original source attachments may contain metadata. To return
+completed work choose **Save portable copy…** so the annotations are included.
 
 When loading another project over active work, DriftlessMap asks whether to save the
 current project first.

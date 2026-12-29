@@ -220,6 +220,11 @@ class PointHistory:
         self._redo.clear()
         del self._undo[:-self.max_steps]
 
+    def forget_landmarks(self):
+        """A replaced image or atlas frame cannot reuse the previous mesh."""
+        self._undo = [s for s in self._undo if "landmarks" not in s.state]
+        self._redo = [s for s in self._redo if "landmarks" not in s.state]
+
     def drop_before(self, seq):
         """Forget steps numbered below ``seq`` (a mapping step between them is gone)."""
         self._undo = [step for step in self._undo if step.seq > seq]
